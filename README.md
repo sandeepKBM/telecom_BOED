@@ -10,6 +10,6 @@ Distributed rollout generation and training are measured with node-hour accounti
 
 - Proposal (with revisions): [`docs/proposal.md`](docs/proposal.md)
 - Feasibility review + phased plan + open questions: [`PLAN.md`](PLAN.md)
-- Status log: [`../docs/status/telecom_boed.md`](../docs/status/telecom_boed.md)
+- Status log: - [Project status, experimental results, and improvement roadmap](docs/status.md)
 
 Separate from task_1/task_2. Upstream τ²-bench is an external pinned dependency (commit `4ce7c03`), never edited in place.
