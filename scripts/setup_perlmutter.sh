@@ -7,8 +7,18 @@
 # Launch detached (FC-002):  setsid nohup bash telecom_boed/scripts/setup_perlmutter.sh > <log> 2>&1 < /dev/null &
 set -euo pipefail
 TAU2_SHA="${TAU2_SHA:-4ce7c0397c1eb65c9bbe59aeacfe1ca44a1cd699}"
-ENVS="${ENVS:-/global/cfs/cdirs/m4431/kbmkbm/envs}"
-EXT="${EXT:-/global/cfs/cdirs/m4431/kbmkbm/ext}"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PKG="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+: "${SCRATCH:?SCRATCH environment variable is not set}"
+
+ENVS="${ENVS:-${SCRATCH}/ddl/envs}"
+EXT="${EXT:-${SCRATCH}/ddl/ext}"
+
+TELECOM_CONSTRAINTS="${PKG}/constraints/perlmutter_freeze_ddl-telecom.txt"
+VLLM_CONSTRAINTS="${PKG}/constraints/perlmutter_freeze_ddl-vllm.txt"
+
 export HF_HOME="${HF_HOME:-${SCRATCH}/ddl/hf_cache}"
 MODELS="${MODELS:-Qwen/Qwen3-8B}"
 OUT="${SCRATCH}/ddl/telecom_boed/setup"
@@ -26,7 +36,10 @@ for e in ddl-telecom ddl-vllm; do
   [[ -x "${ENVS}/${e}/bin/python" ]] || conda create -y -q -p "${ENVS}/${e}" python=3.12
 done
 echo "== $(date -Is) pip: ddl-telecom"
-"${ENVS}/ddl-telecom/bin/pip" install -q -e "${EXT}/tau2-bench" 'websockets>=13'   # tau2 imports voice code at CLI import (W0-H1, 2026-10-16)
+"${ENVS}/ddl-telecom/bin/python" -m pip install -q \
+    -c "${TELECOM_CONSTRAINTS}" \
+    -e "${EXT}/tau2-bench" \
+    'websockets>=13'   # tau2 imports voice code at CLI import (W0-H1, 2026-10-16)
 echo "== $(date -Is) pip: ddl-vllm"
 "${ENVS}/ddl-vllm/bin/pip" install -q vllm "huggingface_hub[cli]"
 echo "== $(date -Is) weights -> ${HF_HOME}"
