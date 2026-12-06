@@ -6,8 +6,11 @@
 # Never runs create_tasks.py and never writes inside the clone. No GPU, no Slurm.
 set -euo pipefail
 TAU2_SHA="${TAU2_SHA:-4ce7c0397c1eb65c9bbe59aeacfe1ca44a1cd699}"
-REPO="${REPO:-/common/users/ss5772/ddl}"
-PKG="${REPO}/telecom_boed"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PKG="${PKG:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
+EXT="${EXT:-${HOME}/external}"
+ENVS="${ENVS:-${HOME}/conda_envs}"
+CONDA="${CONDA:-conda}"
 CONSTRAINTS="${PKG}/constraints/perlmutter_freeze_ddl-telecom.txt"
 ENVS="${ENVS:-/common/users/ss5772/conda_envs}"
 EXT="${EXT:-/common/users/ss5772/external}"
