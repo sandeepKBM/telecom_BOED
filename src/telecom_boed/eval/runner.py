@@ -380,13 +380,48 @@ class Manifest:
         return seen
 
 
+
 def run_complete(run_dir: str | Path, n_expected: int) -> bool:
+    """Validate that the expected number of unique simulations exists."""
     p = Path(run_dir) / "results.json"
+
     try:
-        sims = json.loads(p.read_text()).get("simulations")
+        data = json.loads(p.read_text())
     except (OSError, ValueError):
         return False
-    return isinstance(sims, list) and len(sims) == n_expected
+
+    # Validate the JSON structure.
+    if not isinstance(data, dict):
+        return False
+
+    sims = data.get("simulations")
+
+    # Validate the simulation count.
+    if not isinstance(sims, list) or len(sims) != n_expected:
+        return False
+
+    # Validate simulation entries and unique IDs.
+    seen_ids = set()
+
+    for sim in sims:
+        if not isinstance(sim, dict):
+            return False
+
+        sim_id = sim.get("id")
+
+        if isinstance(sim_id, bool) or not isinstance(sim_id, (str, int)):
+            return False
+
+        if isinstance(sim_id, str) and not sim_id.strip():
+            return False
+
+        if sim_id in seen_ids:
+            return False
+
+        seen_ids.add(sim_id)
+
+    return True
+
 
 
 # ---------------------------------------------------------------------------------------------------------------------- run
