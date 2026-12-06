@@ -70,9 +70,36 @@ def prepare_tau2_data_dir(dest: Path) -> Path:
         current = getattr(sys.modules["tau2.utils.utils"], "DATA_DIR", None)
         if current is None or Path(current).resolve() != Path(dest).resolve():
             raise RuntimeError(f"tau2 already imported with DATA_DIR={current}; set TAU2_DATA_DIR before importing tau2")
+
     dest = Path(dest)
-    if not (dest / "tau2" / "domains" / "telecom" / "tasks.json").exists():
+
+    telecom_dir = dest / "tau2" / "domains" / "telecom"
+    tasks = telecom_dir / "tasks.json"
+    split = telecom_dir / "split_tasks.json"
+
+    # Copy benchmark data if required catalog files are missing.
+    if not tasks.is_file() or not split.is_file():
+        assert_catalog_pins()
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(clone_data_dir(), dest, dirs_exist_ok=True)
+        shutil.copytree(
+            clone_data_dir(), dest, dirs_exist_ok=True
+        )
+
+    # Validate cached benchmark catalog integrity.
+    if not tasks.is_file() or not split.is_file():
+        raise FileNotFoundError(
+            f"Incomplete telecom benchmark data: {telecom_dir}"
+        )
+
+    if md5(tasks) != TASKS_JSON_MD5:
+        raise RuntimeError(
+            f"Cached tasks.json checksum mismatch: {tasks}"
+        )
+
+    if md5(split) != SPLIT_TASKS_JSON_MD5:
+        raise RuntimeError(
+            f"Cached split_tasks.json checksum mismatch: {split}"
+        )
+
     os.environ["TAU2_DATA_DIR"] = str(dest)
     return dest
