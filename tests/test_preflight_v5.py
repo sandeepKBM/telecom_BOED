@@ -56,7 +56,10 @@ def test_refuse_split_a_training_tag(tmp_path):
 
 
 def test_v14_default_data_has_enough_rows():
-    n = sum(1 for ln in (ROOT / "results/grpo_tasks/smoke/s5_smoke.jsonl").read_text().splitlines() if ln.strip())
+    data = ROOT / "results/grpo_tasks/smoke/s5_smoke.jsonl"
+    if not data.is_file():
+        pytest.skip("results/ is not in the repository")
+    n = sum(1 for ln in data.read_text().splitlines() if ln.strip())
     assert n >= 4  # default BATCH
 
 

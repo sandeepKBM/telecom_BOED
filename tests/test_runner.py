@@ -131,7 +131,7 @@ def test_gpu_lock_command(p4):
     assert cmd[:4] == ["env", "DETERMINISTIC=1", "MODE=launch", f"RUN_CONFIG={steps[0].config_path}"]
     assert "RUN_TAG=p4a1nat" in cmd and "RESULT_DIR=/x/runs/p4a1nat_526576.a1" in cmd
     assert not any(c.startswith("GPU_INDEX=") for c in cmd)  # the wrapper picks the GPU
-    assert cmd[-2:] == ["bash", "/common/users/ss5772/ddl/telecom_boed/slurm/local_tau2_vllm.sh"]  # absolute: step starts in $HOME
+    assert cmd[-2:] == ["bash", str(Path(__file__).resolve().parents[1] / "slurm/local_tau2_vllm.sh")]  # absolute: step starts in $HOME
     t, eta, limit_s = runner.step_timeouts(study, steps[0])
     assert int(argv[argv.index("--time") + 1]) * 60 >= limit_s > t
 
