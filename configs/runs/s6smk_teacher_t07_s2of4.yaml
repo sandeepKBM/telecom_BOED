@@ -1,0 +1,24 @@
+# [telecom_boed] run config (immutable once used: add a new named config, never edit). S6, 2026-11-26. Node-launcher smoke (slurm/tau2_launch_node_v1.sbatch): source-A setup, 2 tasks, shard 2 of 4.
+name: s6smk_teacher_t07_s2of4
+status: ready
+agent: boed-script
+agent_kwargs: {scorer: reach, time_budget_ms: 20000}
+user: user_simulator
+domain: telecom
+split: full
+task_ids: ["[mobile_data_issue]airplane_mode_on|bad_network_preference|bad_vpn|data_mode_off|data_saver_mode_on[PERSONA:None]", "[mobile_data_issue]airplane_mode_on|bad_network_preference|bad_vpn|data_mode_off|data_saver_mode_on|user_abroad_roaming_enabled_off[PERSONA:Hard]"]
+num_trials: 1
+seed: 400
+max_steps: 200
+max_concurrency: 2
+max_errors: 10
+llm:
+  model: hosted_vllm/Qwen/Qwen3-8B
+  temperature: 0.0
+  extra_body: {chat_template_kwargs: {enable_thinking: false}}
+user_llm:
+  model: hosted_vllm/Qwen/Qwen3-8B
+  temperature: 0.7
+  extra_body: {chat_template_kwargs: {enable_thinking: false}}
+boed_config: configs/boed_v4_tmpl_rollout.yaml
+eval_final: false

@@ -1,0 +1,21 @@
+# [telecom_boed] run config (immutable once used: add a new named config, never edit). S6, 2026-11-26. Smoke of the fixed teacher
+# (boed_v3_tmpl_rollout, time_budget_ms 20000) on 10 MMS tasks the v2 teacher played in s1p2 (seeded sample 20261126); customer temp 0 as in S1.
+name: s6_teacher_v3_mms_smoke10
+status: ready
+agent: boed-script
+agent_kwargs: {scorer: reach, time_budget_ms: 20000}
+user: user_simulator
+domain: telecom
+split: full
+task_ids: ["[mms_issue]bad_network_preference|break_apn_mms_setting|break_app_storage_permission|data_usage_exceeded|unseat_sim_card|user_abroad_roaming_disabled_on[PERSONA:Easy]", "[mms_issue]bad_network_preference|break_apn_mms_setting|break_app_both_permissions|data_mode_off|user_abroad_roaming_disabled_on[PERSONA:Easy]", "[mms_issue]airplane_mode_on|bad_network_preference|bad_wifi_calling|break_apn_mms_setting|break_app_storage_permission|data_mode_off|unseat_sim_card|user_abroad_roaming_enabled_off[PERSONA:Easy]", "[mms_issue]break_apn_mms_setting|break_app_sms_permission|data_usage_exceeded[PERSONA:None]", "[mms_issue]break_app_storage_permission|data_mode_off|unseat_sim_card|user_abroad_roaming_disabled_on[PERSONA:None]", "[mms_issue]airplane_mode_on|bad_network_preference|bad_wifi_calling|data_mode_off|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:None]", "[mms_issue]airplane_mode_on|break_apn_mms_setting|break_app_storage_permission|data_mode_off|unseat_sim_card|user_abroad_roaming_disabled_on[PERSONA:Easy]", "[mms_issue]airplane_mode_on|break_app_both_permissions|data_mode_off|unseat_sim_card|user_abroad_roaming_disabled_on[PERSONA:Hard]", "[mms_issue]break_apn_mms_setting|break_app_storage_permission|user_abroad_roaming_disabled_on[PERSONA:Easy]", "[mms_issue]airplane_mode_on|bad_wifi_calling|break_app_both_permissions|data_mode_off|user_abroad_roaming_disabled_on[PERSONA:None]"]
+num_trials: 1
+seed: 300
+max_steps: 200
+max_concurrency: 8
+max_errors: 10
+llm:
+  model: hosted_vllm/Qwen/Qwen3-8B
+  temperature: 0.0
+  extra_body: {chat_template_kwargs: {enable_thinking: false}}
+boed_config: configs/boed_v3_tmpl_rollout.yaml
+eval_final: false

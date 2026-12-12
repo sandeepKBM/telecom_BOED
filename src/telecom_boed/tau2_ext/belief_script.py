@@ -15,6 +15,11 @@ the candidates come from a FIXED ENUMERABLE ACTION SET instead of Qwen samples, 
 
 It never reads the task, the user DB or hidden state: ids come from the agent-visible tool results and the phone number from
 the user's text. testing/leakage_scan lists this module as deployable.
+
+Naming: "boed-" is the project prefix of every registered agent, not a statement about how the agent decides. The decision rule
+is the run's `scorer`: dug and eig score expected information gain (the BOED scorers); reach / reach_margin / kstep plan for
+P(repaired) within the turn budget; heuristic follows the manual order. The S1 and S6 teacher runs use scorer reach, so that
+teacher is a Bayes-filter planner, not a BOED agent.
 """
 from __future__ import annotations
 
@@ -26,6 +31,7 @@ from typing import Any, Optional
 
 from tau2.data_model.message import AssistantMessage, MultiToolMessage, ToolCall, ToolMessage, UserMessage
 
+from telecom_boed.belief.user_model import READ_TOOLS
 from telecom_boed.contracts import CandidateAction, DecisionKind, DeviceAction, _frozen_items
 from telecom_boed.decide.controller import INTENT_ACTIONS, template_for
 from telecom_boed.tau2_ext.agents import BoedAgentState, _BoedBase, _Episode, cand_dict, decision_dict
@@ -47,6 +53,15 @@ MAX_LINE_LOOKUPS = 4
 MAX_BILL_LOOKUPS = 3
 MAX_DECISIONS = 60  # hard stop: transfer after this many BOED decisions (tau2 max_steps is the outer bound)
 APP = "messaging"
+
+# BOED yaml `script:` options (all off by default, so older configs behave as before):
+#   mms_prereq: MMS needs working cellular service and mobile data (tech_support_manual.md l.170-172). When the mms intent is in the
+#     belief, also offer the prerequisite repairs INTENT_ACTIONS["mms_issue"] lacks: check/reseat the SIM and turn roaming on.
+#   resume_if_suspended: offer resume_line only after a line lookup showed the line suspended (a resume on an active line is a
+#     tool error, which drops the whole episode from the SFT data).
+#   skip_repeat_checks: do not offer a read-only check (READ_TOOLS, same args) already requested since the last state-changing action:
+#     with no state change its answer cannot differ (s6smoke2: the reach scorer re-asked check_app_permissions 7x at belief 1.0).
+SCRIPT_OPTIONS = ("mms_prereq", "resume_if_suspended", "skip_repeat_checks")
 
 
 def _u(tool: str, ensure: Optional[tuple] = None, **args: Any) -> DeviceAction:
@@ -86,14 +101,45 @@ def _json(content: Optional[str]) -> Optional[dict]:
     return d if isinstance(d, dict) else None
 
 
-def device_candidates(intents: list[str]) -> list[CandidateAction]:
+MMS_PREREQ = (_u("check_sim_status"), _u("reseat_sim_card"), _u("toggle_roaming", ("roaming", True)))  # same actions as INTENT_ACTIONS
+
+
+def script_options(cfg: Optional[dict]) -> dict:
+    """The BOED yaml `script:` block as {option: bool}; unknown keys raise."""
+    raw = dict((cfg or {}).get("script") or {})
+    bad = set(raw) - set(SCRIPT_OPTIONS)
+    if bad:
+        raise ValueError(f"unknown script option(s) {sorted(bad)}; valid: {list(SCRIPT_OPTIONS)}")
+    return {k: bool(raw.get(k, False)) for k in SCRIPT_OPTIONS}
+
+
+def note_checks(sc: Any, cand: Optional[CandidateAction]) -> None:
+    """Track read-only actions since the last state change: a state-changing action clears sc.checks, a read-only one is added."""
+    for a in (cand.actions if cand is not None else ()):
+        if a.tool in READ_TOOLS:
+            sc.checks.add((a.tool, a.args))
+        else:
+            sc.checks.clear()
+
+
+def is_repeat_check(cand: CandidateAction, sc: Any) -> bool:
+    """True if every action of `cand` is a read-only action already in sc.checks (an action-less candidate is never a repeat)."""
+    return bool(cand.actions) and all(a.tool in READ_TOOLS and (a.tool, a.args) in sc.checks for a in cand.actions)
+
+
+def device_candidates(intents: list[str], mms_prereq: bool = False) -> list[CandidateAction]:
     """Templates for INTENT_ACTIONS of `intents` (pool order, de-duplicated) + EXTRA_DEVICE. The arg-less check_app_permissions
-    of INTENT_ACTIONS is replaced by the app-scoped one."""
+    of INTENT_ACTIONS is replaced by the app-scoped one. mms_prereq: MMS_PREREQ is added when the mms intent is present."""
     out, seen = [], set()
     for it in intents:
         for a in INTENT_ACTIONS.get(it, ()):
             if a.tool == "check_app_permissions" and not a.args:
                 continue
+            if a not in seen:
+                seen.add(a)
+                out.append(template_for(a))
+    if mms_prereq and "mms_issue" in intents:
+        for a in MMS_PREREQ:
             if a not in seen:
                 seen.add(a)
                 out.append(template_for(a))
@@ -114,6 +160,7 @@ class _Script:
         self.customer_id: Optional[str] = None
         self.line_queue: list[str] = []
         self.line_id: Optional[str] = None
+        self.line_status = ""  # status field of the chosen line's get_details_by_id result
         self.bill_queue: list[str] = []
         self.overdue_bills: list[str] = []
         self.awaiting: Optional[str] = None  # backend tool whose result is pending
@@ -121,6 +168,7 @@ class _Script:
         self.line_lookups = 0
         self.bill_lookups = 0
         self.decisions = 0
+        self.checks: set = set()  # read-only actions requested since the last state-changing action (skip_repeat_checks)
         self.closed = False  # CLOSING sent: next turn says GOODBYE
         self.transferred = False
 
@@ -151,13 +199,16 @@ class BoedScriptAgent(_BoedBase):
             else:
                 sc.phone = None  # ask again
         elif name == "get_details_by_id" and d:
-            if d.get("line_id") and sc.line_id is None:
-                if (d.get("phone_number") or "") == sc.phone or not sc.line_queue:
+            if d.get("line_id"):
+                if sc.line_id is None and ((d.get("phone_number") or "") == sc.phone or not sc.line_queue):
                     sc.line_id = d["line_id"]
+                if d["line_id"] == sc.line_id:
+                    sc.line_status = str(d.get("status") or "")
             elif d.get("bill_id") and str(d.get("status", "")).lower() == "overdue":
                 if d["bill_id"] not in sc.overdue_bills:
                     sc.overdue_bills.append(d["bill_id"])
-        info["script"] = {"tool": name, "customer_id": sc.customer_id, "line_id": sc.line_id, "overdue_bills": list(sc.overdue_bills)}
+        info["script"] = {"tool": name, "customer_id": sc.customer_id, "line_id": sc.line_id, "line_status": sc.line_status,
+                          "overdue_bills": list(sc.overdue_bills)}
 
     def _lookup_step(self, sc: _Script, user_texts: list[str]) -> Optional[tuple[str, Any]]:
         """Next lookup message, or None when the lookups are finished. -> ("ask", text) | ("call", DeviceAction)."""
@@ -179,12 +230,14 @@ class BoedScriptAgent(_BoedBase):
         sc.lookups_done = True
         return None
 
-    def backend_candidates(self, sc: _Script) -> list[CandidateAction]:
+    def backend_candidates(self, sc: _Script, resume_if_suspended: bool = False) -> list[CandidateAction]:
         out: list[CandidateAction] = []
         if sc.customer_id and sc.line_id:
             c, l = sc.customer_id, sc.line_id
             for a in (_b("get_data_usage", customer_id=c, line_id=l), _b("refuel_data", customer_id=c, line_id=l, gb_amount=2.0),
                       _b("enable_roaming", customer_id=c, line_id=l), _b("resume_line", customer_id=c, line_id=l)):
+                if a.tool == "resume_line" and resume_if_suspended and "suspend" not in sc.line_status.lower():
+                    continue
                 out.append(template_for(a))
         if sc.customer_id:
             for bid in sc.bill_queue:
@@ -196,7 +249,11 @@ class BoedScriptAgent(_BoedBase):
     def candidates(self, ep: _Episode, sc: _Script) -> list[CandidateAction]:
         probs = dict(ep.belief.intent_probs) if ep.belief is not None and ep.belief.intent_probs else {}
         intents = [k for k, v in sorted(probs.items(), key=lambda kv: -kv[1]) if v > 0.0] or list(INTENT_ACTIONS)
-        cands = device_candidates(intents) + self.backend_candidates(sc)
+        opts = script_options(ep.cfg)
+        cands = device_candidates(intents, mms_prereq=opts["mms_prereq"]) + self.backend_candidates(
+            sc, resume_if_suspended=opts["resume_if_suspended"])
+        if opts["skip_repeat_checks"]:
+            cands = [c for c in cands if not is_repeat_check(c, sc)]
         cands.append(CandidateAction(DecisionKind.CLAIM_RESOLVED, (), None, CLOSING))
         cands.append(CandidateAction(DecisionKind.TRANSFER, (), None, TRANSFER_SUMMARY))
         return cands
@@ -208,6 +265,7 @@ class BoedScriptAgent(_BoedBase):
         return AssistantMessage(role="assistant", content=None, tool_calls=[tc])
 
     def _emit(self, ch: CandidateAction, sc: _Script) -> AssistantMessage:
+        note_checks(sc, ch)
         if ch.kind == DecisionKind.TRANSFER:
             sc.transferred = True
             return self._call(_b(TRANSFER_TOOL, summary=ch.text or TRANSFER_SUMMARY))
@@ -239,6 +297,7 @@ class BoedScriptAgent(_BoedBase):
                     self._read_tool(sc, m, parse)
                 except Exception as e:
                     parse["error"].append(f"read_tool: {type(e).__name__}: {e}")
+        ep.note_input(message)
         if not ep.init_error:
             ep.ingest(message, parse, parse["error"])
         tm["filter"] = time.perf_counter() - t

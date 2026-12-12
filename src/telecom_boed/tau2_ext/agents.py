@@ -1,5 +1,8 @@
 """[telecom_boed] tau2 agents `boed-plain` and `boed-controller` (owner: W3-S11). DEPLOYABLE module.
 
+"boed-" is the project prefix of every registered agent; how an agent decides is set by its `scorer` (dug / eig = information
+gain, reach / reach_margin / kstep = planning for repair within the budget, heuristic = manual order), see decide/controller.py.
+
 Both agents see only what tau2 shows an agent: AssistantMessage, UserMessage (text), ToolMessage(requestor="assistant").
 They never read the episode's task or the user DB: the factory takes `task=` and discards it.
 
@@ -164,6 +167,21 @@ def _jsonable(o: Any) -> Any:
     return str(o)
 
 
+def input_sha(message: Any) -> Optional[str]:
+    """Join key for sidecar <-> results.json (2026-11-16, logging only): sha1 of the agent-visible contents of the turn's input
+    (a user text, or the assistant-requested tool results in order), joined by \\x1e, first 16 hex. Same rule as
+    learn/build_sft.sim_input_shas on results.json messages. None for no input."""
+    if message is None:
+        return None
+    parts = []
+    for m in (message.tool_messages if isinstance(message, MultiToolMessage) else [message]):
+        if isinstance(m, UserMessage) and not getattr(m, "tool_calls", None):
+            parts.append(m.content or "")
+        elif isinstance(m, ToolMessage) and m.requestor == "assistant":
+            parts.append(m.content or "")
+    return hashlib.sha1("\x1e".join(parts).encode()).hexdigest()[:16] if parts else None
+
+
 def _default_sidecar() -> Optional[str]:
     """$TELECOM_RUN_DIR/sidecar.jsonl when the launcher set a run dir (one file per run; writes are locked)."""
     d = os.environ.get("TELECOM_RUN_DIR")
@@ -223,6 +241,7 @@ class _Episode:
         self.post_transfer = False
         self.intent_informative = False  # False while the belief still carries the uniform-intent prior
         self.records: list[SidecarRecord] = []
+        self.in_sha: Optional[str] = None  # join key (2026-11-16): hash of the agent-visible input of this turn, logged only
         self.init_error: Optional[str] = None
         self.flt = self.parsers = self.ctrl = None
         self.cfg: dict = {}
@@ -257,7 +276,15 @@ class _Episode:
         return self.ctrl
 
     # ---- incoming message -> belief
+    def note_input(self, message: Any) -> None:
+        """Set the join key for this turn (called on every turn, also when the filter is off)."""
+        try:
+            self.in_sha = input_sha(message)
+        except Exception:
+            self.in_sha = None
+
     def ingest(self, message: Any, info: dict, errors: list) -> None:
+        self.note_input(message)
         if message is None:
             return
         for m in (message.tool_messages if isinstance(message, MultiToolMessage) else [message]):
@@ -388,6 +415,21 @@ class _Episode:
             out["p_repaired"] = p_repaired(b, self.flt.grader)
         except Exception as e:
             out["p_repaired_error"] = f"{type(e).__name__}: {e}"
+        try:  # S0 C1 (logging only): P(fault) = total weight of particles whose initial hypothesis contains the fault
+            fm: dict = {}
+            for k, w in self.flt.marginal(b).items():
+                for f in k[1]:
+                    fm[f] = fm.get(f, 0.0) + w
+            out["fault_marginals"] = {f: round(min(max(v, 0.0), 1.0), 4) for f, v in sorted(fm.items())}
+        except Exception as e:
+            out["fault_marginals_error"] = f"{type(e).__name__}: {e}"
+        try:  # S6 (logging only): same quantity, but kept correct through particle merges (filter.fault_origin_marginals)
+            om = self.flt.fault_origin_marginals(b)
+            out["fault_origin_marginals"] = {f: round(min(max(v, 0.0), 1.0), 4) for f, v in sorted(om.items())}
+            if self.flt.origin_error:
+                out["fault_origin_error"] = self.flt.origin_error
+        except Exception as e:
+            out["fault_origin_marginals_error"] = f"{type(e).__name__}: {e}"
         return out
 
     def topk(self) -> list:
@@ -402,7 +444,9 @@ class _Episode:
     def record(self, *, scores: dict, decision: dict, parse: dict, timings: dict) -> SidecarRecord:
         self.turn += 1
         try:
-            parse = {**parse, "belief": self.belief_info(), "cfg": self.cfg.get("name", ""), "cfg_sha256": self.st.config_sha256}
+            parse = {**parse, "belief": self.belief_info(), "cfg": self.cfg.get("name", ""), "cfg_sha256": self.st.config_sha256,
+                     "in_sha": self.in_sha}
+            self.in_sha = None
             top = self.topk()
         except Exception as e:
             parse = {**parse, "error": [*parse.get("error", []), f"sidecar: {type(e).__name__}: {e}"]}
@@ -532,6 +576,7 @@ class BoedPlainAgent(_BoedBase):
         tm = {"llm": llm_s, "filter": 0.0, "parse": 0.0, "score": 0.0}
         scores: dict = {}
         decision: dict = {}
+        ep.note_input(message)
         if ep.init_error:
             parse["error"].append(ep.init_error)
         else:
@@ -638,6 +683,7 @@ class BoedControllerAgent(_BoedBase):
         tm["llm"] = time.perf_counter() - t
         turn["samples"] = samples
         parse["sampling"] = samples.stats()
+        ep.note_input(message)
         if not boed_on:
             parse["error"].append(ep.init_error)
             return None, None

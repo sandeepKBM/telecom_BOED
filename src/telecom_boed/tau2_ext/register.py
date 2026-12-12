@@ -56,9 +56,11 @@ def train_safe(task_ids) -> bool:
     fs = lambda t: t.split("]", 1)[1].split("[", 1)[0]
     test_fs = {fs(t) for t in test}
     return all(t not in test and fs(t) not in test_fs for t in task_ids)
-ORACLE_AGENTS = frozenset({"oracle-teacher"})  # privileged scripted teacher (rollout/oracle_agent.py): train-safe tasks only
+ORACLE_AGENTS = frozenset({"oracle-teacher", "oracle-teacher-shadow"})  # privileged scripted teacher (rollout/oracle_agent.py): train-safe tasks only
 PLUGIN_MODULES = ("telecom_boed.tau2_ext.agents", "telecom_boed.tau2_ext.personas",
-                  "telecom_boed.rollout.oracle_agent", "telecom_boed.tau2_ext.belief_script")  # each: register(registry) -> names
+                  "telecom_boed.rollout.oracle_agent", "telecom_boed.tau2_ext.belief_script",
+                  "telecom_boed.tau2_ext.guess_agent", "telecom_boed.tau2_ext.dagger_agent",
+                  "telecom_boed.rollout.oracle_shadow_agent")  # each: register(registry) -> names
 DEFAULT_BOED_CONFIG = "configs/boed_default.yaml"
 RUNS_DIR = paths.CONFIG_DIR / "runs"
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*$")

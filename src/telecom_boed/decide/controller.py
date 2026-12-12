@@ -409,7 +409,8 @@ class Controller:
         leaf = getattr(self.scorer, "leaf", None)
         if leaf is not None:  # reach_avoid.leaf on (default off): fall back to the rollout's base policy, the manual order
             hs = HeuristicScorer(self.grader, self.cfg)
-            hs.done = {a[0].tool for _, a in leaf.done if a}
+            # leaf.done holds (kind, actions); heuristic.done_key "action" keeps that, the default reduces it to tool names
+            hs.done = {(k, a) for k, a in leaf.done if a} if hs.by_action else {a[0].tool for _, a in leaf.done if a}
             sub_all = list(cands)
             hv = hs.score(belief, sub_all)
             j = max(range(len(sub_all)), key=lambda i: (hv[i], -i))

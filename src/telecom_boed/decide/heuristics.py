@@ -16,6 +16,9 @@ For toys the order is the toy spec's action order (pass `order=`).
 The scorer is stateless in the belief, so the caller reports performed actions with `mark_done(cand)`. Score: nonterminal not done
 -> -rank (<= 0); done -> -1e9; claim -> +1 if P(repaired) >= 1 - delta (cfg reach_avoid.delta) else -1e6; transfer -> -1e5 (so it is
 taken only when everything is done and the claim is not justified). The heuristic never verifies beyond the manual's own checks.
+
+"Done" is keyed by tool name by default. cfg `heuristic.done_key: action` keys it by (kind, actions) instead, so two calls of one tool
+with different arguments (grant sms vs grant storage) count as different steps.
 """
 from __future__ import annotations
 
@@ -36,20 +39,31 @@ def cand_tool(c: CandidateAction) -> Optional[str]:
     return c.actions[0].tool if c.actions else None
 
 
+def done_by_action(cfg: Mapping[str, Any]) -> bool:
+    """True when cfg `heuristic.done_key` is "action" (default "tool")."""
+    key = str(((cfg or {}).get("heuristic") or {}).get("done_key", "tool"))
+    if key not in ("tool", "action"):
+        raise ValueError(f"heuristic.done_key must be 'tool' or 'action', got {key!r}")
+    return key == "action"
+
+
 class HeuristicScorer:
     name = "heuristic"
 
     def __init__(self, grader: Grader, cfg: Mapping[str, Any], order: Sequence[str] = MANUAL_ORDER):
         self.grader, self.cfg, self.order = grader, cfg, list(order)
-        self.done: set[str] = set()
+        self.by_action = done_by_action(cfg)
+        self.done: set = set()  # tool names, or (kind, actions) when by_action
 
     def reset(self) -> None:
         self.done.clear()
 
+    def _key(self, c: CandidateAction) -> Any:
+        return (c.kind, c.actions) if self.by_action else cand_tool(c)
+
     def mark_done(self, cand: CandidateAction) -> None:
-        t = cand_tool(cand)
-        if t is not None:
-            self.done.add(t)
+        if cand_tool(cand) is not None:
+            self.done.add(self._key(cand))
 
     def score(self, belief: Belief, candidates: Sequence[CandidateAction]) -> list[float]:
         ok = p_repaired(belief, self.grader) >= 1.0 - float(self.cfg["reach_avoid"]["delta"])
@@ -61,7 +75,7 @@ class HeuristicScorer:
                 out.append(-1e5)
             else:
                 t = cand_tool(c)
-                out.append(-1e9 if t in self.done else -float(self.order.index(t) if t in self.order else len(self.order) + pos))
+                out.append(-1e9 if self._key(c) in self.done else -float(self.order.index(t) if t in self.order else len(self.order) + pos))
         return out
 
     def decide(self, belief: Belief, candidates: Sequence[CandidateAction]) -> int:

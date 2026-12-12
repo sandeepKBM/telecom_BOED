@@ -1,0 +1,20 @@
+# [telecom_boed] run config (immutable once used: add a new named config, never edit). FINAL test-40 look (user ruling 2026-11-30).
+# Copy of s3_teacher_dev20.yaml with only: name, split test (no task_ids), num_trials 4, eval_final true. Serving/agent/user/seed unchanged.
+name: t40_teacher
+status: ready
+agent: boed-script
+agent_kwargs: {scorer: reach, time_budget_ms: 2000}
+user: user_simulator
+domain: telecom
+split: test
+num_trials: 4
+seed: 300
+max_steps: 200
+max_concurrency: 3
+max_errors: 10
+llm:
+  model: hosted_vllm/Qwen/Qwen3-8B
+  temperature: 0.0
+  extra_body: {chat_template_kwargs: {enable_thinking: false}}
+boed_config: configs/boed_v2_tmpl_rollout.yaml
+eval_final: true

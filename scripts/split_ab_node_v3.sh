@@ -1,0 +1,18 @@
+#!/bin/bash
+# [telecom_boed] Split-GRPO A/B local test on a fresh rlab/ilab node: stage the pack (scripts/grpo_local_stage_v1.sh), put cupy
+# (needed by verl's NCCL checkpoint engine; missing from the pack) into a node-local overlay, check cupy + its NCCL binding on the
+# GPU, then run slurm/grpo_local_split_ab_v3.sh with CUPY_DIR set. All other knobs pass through the environment.
+# Usage: cdx-agent --run --detach --gpus 2 ... -- env <knobs> bash scripts/split_ab_node_v1.sh
+set -euo pipefail
+eval "$(bash /common/users/ss5772/ddl/telecom_boed/scripts/grpo_local_stage_v1.sh)"
+export ROOT HF_HOME MODEL_DIR ADAPTER
+PY="${ROOT}/envs/ddl-verl/bin/python"
+CUPY_DIR=/freespace/local/ss5772/grpo_local/cupy_overlay
+if [[ ! -f "${CUPY_DIR}/.ok" ]]; then
+  mkdir -p "${CUPY_DIR}"
+  PIP_CACHE_DIR=/freespace/local/ss5772/grpo_local/pip_cache "${PY}" -m pip install --no-deps --target "${CUPY_DIR}" cupy-cuda13x fastrlock
+  touch "${CUPY_DIR}/.ok"
+fi
+export CUPY_DIR
+PYTHONPATH="${CUPY_DIR}:${ROOT}/src/verl-ddl" "${PY}" -c "import torch, cupy, cupy.cuda.nccl as n; x = cupy.zeros(4); print('cupy', cupy.__version__, 'nccl', n.get_version(), 'ok', float(x.sum()))"
+bash /common/users/ss5772/ddl/telecom_boed/slurm/grpo_local_split_ab_v3.sh

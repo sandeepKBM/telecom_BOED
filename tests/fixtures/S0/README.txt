@@ -1,0 +1,1 @@
+2 episodes sliced from results/runs/r2t_60657462/r2t_script_rollout_native_train20 (messages slimmed). Sidecar fault_marginals are SYNTHETIC (true faults 0.2+0.05*turn capped 0.95, bad_wifi_calling 0.15, unseat_sim_card 0.03 when not true) because the source run predates S0 C1.

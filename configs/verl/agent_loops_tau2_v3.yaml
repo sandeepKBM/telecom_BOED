@@ -1,0 +1,7 @@
+# agent_loops_tau2_v3: the v2 loop (errored episodes flagged; see tau2_agent_loop_v2.py) under both names. The task files
+# (results/grpo_tasks/smoke/s5_smoke.jsonl, results/grpo_tasks/s5sel/*.jsonl) set agent_name: tau2_telecom in every row, and verl
+# picks the loop by the row's agent_name, so with v2 alone those rows fail ("Agent loop tau2_telecom not registered").
+- name: tau2_telecom
+  _target_: telecom_boed.learn.tau2_agent_loop_v2.Tau2TelecomAgentLoopV2
+- name: tau2_telecom_v2
+  _target_: telecom_boed.learn.tau2_agent_loop_v2.Tau2TelecomAgentLoopV2

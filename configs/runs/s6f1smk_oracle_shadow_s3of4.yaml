@@ -1,0 +1,24 @@
+# [telecom_boed] run config (immutable once used: add a new named config, never edit). S6, 2026-11-26. F1 node smoke: 2 tasks of F1 shard 3 of 4.
+name: s6f1smk_oracle_shadow_s3of4
+status: ready
+agent: oracle-teacher-shadow
+agent_kwargs: {max_reasks: 2}
+user: user_simulator
+domain: telecom
+split: full
+task_ids: ["[mms_issue]airplane_mode_on|bad_network_preference|bad_wifi_calling|break_apn_mms_setting|break_app_sms_permission[PERSONA:Easy]", "[mms_issue]airplane_mode_on|bad_network_preference|bad_wifi_calling|break_apn_mms_setting|break_app_sms_permission|unseat_sim_card[PERSONA:None]"]
+num_trials: 1
+seed: 404
+max_steps: 200
+max_concurrency: 2
+max_errors: 10
+llm:
+  model: hosted_vllm/Qwen/Qwen3-8B
+  temperature: 0.0
+  extra_body: {chat_template_kwargs: {enable_thinking: false}}
+user_llm:
+  model: hosted_vllm/Qwen/Qwen3-8B
+  temperature: 0.7
+  extra_body: {chat_template_kwargs: {enable_thinking: false}}
+boed_config: configs/boed_v4_tmpl_rollout.yaml
+eval_final: false

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""[telecom_boed] Machine-written run status (pattern from jenga's tower_eval_ledger.py): read-only over the run
+"""[telecom_boed] Machine-written run status: read-only over the run
 artifacts the launchers write, so status numbers are never hand-typed.
 
 Sources per run dir (results/runs/<tag>_<job>.<step>/ locally, results/runs/t1_<job>/ for Perlmutter):

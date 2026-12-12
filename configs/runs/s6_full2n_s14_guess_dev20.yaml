@@ -1,0 +1,24 @@
+# [telecom_boed] run config (immutable once used: add a new named config, never edit). Copy of s6_gate2n1_guess_dev20.yaml with only name and llm.model changed: the full 2-node GRPO run checkpoint global_step_14 (TAG s5_full2n, PM job 62465127, resumed from gate 62465126) served as `full2n_s14`.
+name: s6_full2n_s14_guess_dev20
+status: ready
+agent: boed-guess
+agent_kwargs: {scorer: reach, time_budget_ms: 2000}
+user: user_simulator
+domain: telecom
+split: full
+task_ids: ["[mms_issue]airplane_mode_on|bad_network_preference|bad_wifi_calling|break_apn_mms_setting|break_app_both_permissions|data_mode_off|data_usage_exceeded|unseat_sim_card|user_abroad_roaming_disabled_off[PERSONA:Hard]", "[mms_issue]airplane_mode_on|bad_network_preference|bad_wifi_calling|break_apn_mms_setting|break_app_both_permissions|data_mode_off|data_usage_exceeded|unseat_sim_card|user_abroad_roaming_disabled_on[PERSONA:Hard]", "[mms_issue]bad_network_preference|bad_wifi_calling|break_apn_mms_setting|break_app_storage_permission|data_mode_off|data_usage_exceeded|unseat_sim_card[PERSONA:Easy]", "[mms_issue]bad_wifi_calling|break_apn_mms_setting|break_app_sms_permission|data_usage_exceeded[PERSONA:Hard]", "[mms_issue]bad_wifi_calling|break_apn_mms_setting|unseat_sim_card|user_abroad_roaming_enabled_off[PERSONA:Easy]", "[mms_issue]break_apn_mms_setting|data_mode_off|data_usage_exceeded|user_abroad_roaming_disabled_on[PERSONA:Hard]", "[mms_issue]break_apn_mms_setting|data_mode_off|user_abroad_roaming_disabled_on[PERSONA:Hard]", "[mms_issue]break_app_storage_permission|unseat_sim_card|user_abroad_roaming_disabled_on[PERSONA:Easy]", "[mobile_data_issue]airplane_mode_on|bad_network_preference[PERSONA:Hard]", "[mobile_data_issue]airplane_mode_on|bad_network_preference|bad_vpn|data_mode_off|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_disabled_on[PERSONA:None]", "[mobile_data_issue]airplane_mode_on|bad_network_preference|bad_vpn|data_mode_off|data_saver_mode_on|user_abroad_roaming_disabled_off[PERSONA:Hard]", "[mobile_data_issue]airplane_mode_on|bad_network_preference|data_mode_off|data_usage_exceeded|user_abroad_roaming_disabled_on[PERSONA:None]", "[mobile_data_issue]airplane_mode_on|bad_network_preference|data_saver_mode_on|data_usage_exceeded|user_abroad_roaming_disabled_off[PERSONA:None]", "[mobile_data_issue]airplane_mode_on|data_mode_off[PERSONA:None]", "[mobile_data_issue]bad_network_preference|bad_vpn|user_abroad_roaming_enabled_off[PERSONA:Easy]", "[mobile_data_issue]data_mode_off|data_usage_exceeded[PERSONA:None]", "[service_issue]airplane_mode_on|break_apn_settings[PERSONA:Hard]", "[service_issue]airplane_mode_on|break_apn_settings|overdue_bill_suspension|unseat_sim_card[PERSONA:None]", "[service_issue]airplane_mode_on|unseat_sim_card[PERSONA:None]", "[service_issue]contract_end_suspension|lock_sim_card_pin[PERSONA:Hard]"]
+num_trials: 2
+seed: 300
+max_steps: 200
+max_concurrency: 3
+max_errors: 10
+llm:
+  model: hosted_vllm/full2n_s14
+  temperature: 0.0
+  extra_body: {chat_template_kwargs: {enable_thinking: false}}
+user_llm:
+  model: hosted_vllm/Qwen/Qwen3-8B
+  temperature: 0.0
+  extra_body: {chat_template_kwargs: {enable_thinking: false}}
+boed_config: configs/boed_v2_tmpl_rollout.yaml
+eval_final: false

@@ -1,0 +1,23 @@
+# [telecom_boed] run config (immutable once used: add a new named config, never edit). Copy of t40_gate2n1_guess.yaml with only name and llm.model changed: the full 2-node GRPO run checkpoint global_step_7 (TAG s5_full2n, PM job 62465127, resumed from gate 62465126) served as `full2n_s7`.
+name: t40_full2n_s7_guess
+status: ready
+agent: boed-guess
+agent_kwargs: {scorer: reach, time_budget_ms: 2000}
+user: user_simulator
+domain: telecom
+split: test
+num_trials: 4
+seed: 300
+max_steps: 200
+max_concurrency: 3
+max_errors: 10
+llm:
+  model: hosted_vllm/full2n_s7
+  temperature: 0.0
+  extra_body: {chat_template_kwargs: {enable_thinking: false}}
+user_llm:
+  model: hosted_vllm/Qwen/Qwen3-8B
+  temperature: 0.0
+  extra_body: {chat_template_kwargs: {enable_thinking: false}}
+boed_config: configs/boed_v2_tmpl_rollout.yaml
+eval_final: true

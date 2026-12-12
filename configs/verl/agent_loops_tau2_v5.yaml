@@ -1,0 +1,6 @@
+# agent_loops_tau2_v5: both names -> Tau2TelecomAgentLoopV4 (telecom_boed.learn.tau2_agent_loop_v4 = v2 loop + empty-prompt guard:
+# an episode the customer stopped before the first policy turn gets prompt [pad] and mask 0 instead of prompt_ids=[], which verl rejects).
+- name: tau2_telecom
+  _target_: telecom_boed.learn.tau2_agent_loop_v4.Tau2TelecomAgentLoopV4
+- name: tau2_telecom_v2
+  _target_: telecom_boed.learn.tau2_agent_loop_v4.Tau2TelecomAgentLoopV4

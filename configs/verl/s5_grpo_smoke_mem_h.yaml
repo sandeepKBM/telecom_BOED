@@ -1,0 +1,134 @@
+# [telecom_boed] s5_grpo_smoke_mem_h: s5_grpo_smoke_mem_g + model.use_fused_kernels (torch backend). verl computes log-probs and
+# entropy from hidden states in chunks (utils/experimental/torch_functional.py FusedLinearForPPO), so the [tokens x 152k] logits
+# are never built. Needs shims/vllm031_v6 with S5_FUSED_TEMP=1 (verl asserts on the per-sample temperature tensor otherwise).
+# Numerics: same log-prob/entropy formulas, chunked (tests/test_shim_v6.py parity). Everything else = mem_g.
+# [telecom_boed] s5_grpo_smoke_mem_g: s5_grpo_smoke_mem_f with prompt length 8192 (was 6144; the first decision prompt is ~7.4k tokens,
+# so every earlier S5 config fails the agent loop prompt check). Response length 8192 unchanged; total 16384 = SFT max_len.
+# max_model_len, max_num_batched_tokens, ppo/log_prob max_token_len 14336 -> 16384 (more activation/logits memory per GPU).
+# [telecom_boed] s5_grpo_smoke_mem_d: s5_grpo_basic + memory fixes for 1x4 A100-40GB colocated (arm d: bf16, no offload).
+# Why: grposmk 61450576 GPU-OOM'd (fp32 actor on GPU, CUDA graphs); smoke_mem_a/b 62065920/1 (param+optimizer offload) host-OOM'd
+# (248/251 GB) while vLLM started: 4 ranks x fp32 8B on CPU. Changes vs s5_grpo_basic: actor+ref model_dtype bf16 (SFT sft_train.py
+# also loads bf16; LoRA params/optimizer then bf16 too), param_offload false, optimizer_offload false,
+# rollout enforce_eager true, max_num_seqs 64. Batch, lr, lengths, gpu_memory_utilization 0.45 unchanged.
+# [telecom_boed] S5 basic GRPO (verl v0.9.1): Qwen3-8B + SFT LoRA adapter, tau2 telecom multi-turn episodes, reward = tau2 final reward (0/1).
+# Layout: 1 node x 4 A100-40GB; rollout TP=2 x 2 replicas (colocated), actor FSDP over 4 GPUs. Run via slurm/grpo_pm.sbatch (overrides: paths, steps).
+# Assumptions to verify on the first smoke (docs/status/telecom_boed_training_s5_grpo_design_2026-11-16.md):
+#   * trainer.use_v1=False (legacy RayPPOTrainer; v1 needs the `transfer_queue` package which ddl-verl lacks).
+#   * KL: LoRA reference would be the BASE model, not the SFT init -> use_kl_loss=False, use_kl_in_reward=False (no reference pass).
+#   * attention sdpa (no flash-attn in ddl-verl) -> use_remove_padding=False; logits memory at ~14k tokens is the 40GB risk (smoke checks it).
+#   * lora_adapter_path = SFT adapter copied by scripts/s5_prep_adapter.py (lora_dropout 0); lora_rank/alpha must still be set (r64/a128, as SFT).
+hydra:
+  searchpath:
+    - pkg://verl.trainer.config
+defaults:
+  - ppo_trainer
+  - _self_
+
+data:
+  train_files: ???            # override: scripts/s5_build_tasks.py output (.parquet or .jsonl)
+  val_files: ???              # override: same file (no validation is run: val_before_train=False, test_freq=-1)
+  train_batch_size: 10        # tasks per step; x rollout.n = 80 episodes; must give (batch*n) % 4 == 0
+  max_prompt_length: 8192     # g: first decision prompt is ~7.4k tokens (local smoke 7414; SFT v2 rows first target >= 7356)
+  max_response_length: 8192   # everything after the first prompt (episodes are 4-8k tokens total); budget enforced in the loop
+  shuffle: true
+  filter_overlong_prompts: false
+  truncation: error
+  return_raw_chat: true
+  apply_chat_template_kwargs:
+    enable_thinking: false
+
+algorithm:
+  adv_estimator: grpo
+  norm_adv_by_std_in_grpo: true
+  use_kl_in_reward: false
+
+actor_rollout_ref:
+  model:
+    path: ???                 # override: local Qwen3-8B snapshot dir
+    lora_rank: 64
+    lora_alpha: 128
+    lora_adapter_path: ???    # override: dir from scripts/s5_prep_adapter.py
+    target_modules: all-linear
+    use_remove_padding: false
+    enable_gradient_checkpointing: true
+    use_fused_kernels: true   # h: chunked lm_head -> log-prob/entropy (never the full [T x vocab] logits); needs shim v6 S5_FUSED_TEMP=1
+    fused_kernel_options:
+      impl_backend: torch
+    override_config:
+      attn_implementation: sdpa
+  actor:
+    fsdp_config:
+      model_dtype: bf16
+      param_offload: false
+      optimizer_offload: false
+    optim:
+      lr: 5.0e-6
+      lr_warmup_steps: -1
+      weight_decay: 0.0
+    ppo_mini_batch_size: 10   # = train_batch_size: ONE optimizer step per rollout batch (on-policy)
+    ppo_epochs: 1
+    use_dynamic_bsz: true
+    ppo_max_token_len_per_gpu: 16384
+    clip_ratio: 0.2
+    loss_agg_mode: token-mean
+    entropy_coeff: 0
+    use_kl_loss: false
+    checkpoint:
+      save_contents:
+        - model
+        - extra
+  ref:
+    fsdp_config:
+      model_dtype: bf16
+      param_offload: false
+  rollout:
+    name: vllm
+    enforce_eager: true
+    max_num_seqs: 64
+    mode: async
+    n: 8
+    temperature: 1.0
+    top_p: 1.0
+    top_k: -1
+    prompt_length: 8192
+    response_length: 8192
+    tensor_model_parallel_size: 2
+    gpu_memory_utilization: 0.45
+    max_model_len: 16384
+    max_num_batched_tokens: 16384
+    enable_prefix_caching: true
+    load_format: safetensors
+    layered_summon: false   # f: d with layered_summon off (d sent 0 LoRA tensors to vLLM at weight sync)
+    calculate_log_probs: true
+    log_prob_use_dynamic_bsz: true
+    log_prob_max_token_len_per_gpu: 16384
+    agent:
+      num_workers: 8
+      default_agent_loop: tau2_telecom
+      agent_loop_config_path: ???   # override: configs/verl/agent_loops_tau2.yaml (absolute path on the run host)
+
+trainer:
+  use_v1: false
+  project_name: telecom_s5
+  experiment_name: grpo_basic
+  logger:
+    - console
+  nnodes: 1
+  n_gpus_per_node: 4
+  total_epochs: 1000
+  total_training_steps: 20
+  val_before_train: false
+  test_freq: -1
+  save_freq: 10
+  max_actor_ckpt_to_keep: 1
+  resume_mode: disable
+  rollout_data_dir: null
+
+# our own section, read by the agent loop (tau2_agent_loop.py)
+telecom_s5:
+  max_steps: 200
+  max_errors: 10
+  with_guess: true
+  policy_max_tokens: 1024
+  user_max_tokens: 1024
+  episode_dir: null

@@ -1,0 +1,106 @@
+"""[telecom_boed] vLLM 0.31 / verl-ddl compatibility shim v2 (S5 GRPO). Put this directory FIRST on PYTHONPATH (slurm/grpo_pm_v6.sbatch).
+
+v2 adds, only when S5_LORA_DEBUG=1: one stderr line per LoRAModel.from_lora_tensors call (tensor count, sample names, parsed
+module count) and per LoRAModelManager._create_merged_loras_inplace call (sample manager module names), to find why the parsed
+LoRA is empty (StopIteration). Logging only; return values are unchanged.
+
+verl-ddl's LoRA loader (verl/utils/vllm/utils.py hijack__load_adapter) calls WeightsMapper.get_unstacked_mapper() for vLLM >= 0.25;
+vLLM 0.31 names that method get_rename_mapper() (same contract: drop stacked maps and None targets; vLLM's own
+lora/worker_manager.py calls get_rename_mapper). This hook adds the old name as an alias when
+vllm.model_executor.models.utils is imported, in every process (vLLM spawns its workers as new interpreters). It imports nothing
+from vLLM itself, changes nothing when the method already exists, and then runs the next `sitecustomize` on sys.path (NERSC pymon).
+"""
+import importlib.abc
+import importlib.machinery
+import importlib.util
+import os
+import sys
+
+_TARGET = "vllm.model_executor.models.utils"
+_DEBUG = os.environ.get("S5_LORA_DEBUG") == "1"
+_TARGETS = {_TARGET, "vllm.lora.lora_model", "vllm.lora.model_manager"} if _DEBUG else {_TARGET}
+
+
+def _log(msg):
+    print(f"[s5lora] pid={os.getpid()} {msg}", file=sys.stderr, flush=True)
+
+
+def _patch_lora_model(mod):
+    cls = getattr(mod, "LoRAModel", None)
+    if cls is None or getattr(cls, "_s5_dbg", False):
+        return
+    orig = cls.from_lora_tensors.__func__
+
+    def from_lora_tensors(c, *a, **kw):
+        tensors = kw.get("tensors", a[1] if len(a) > 1 else None) or {}
+        names = list(tensors)
+        _log(f"from_lora_tensors n_tensors={len(names)} sample={names[:4]} mapper={type(kw.get('weights_mapper')).__name__}")
+        out = orig(c, *a, **kw)
+        _log(f"from_lora_tensors n_loras={len(out.loras)} sample={list(out.loras)[:4]}")
+        return out
+
+    cls.from_lora_tensors = classmethod(from_lora_tensors)
+    cls._s5_dbg = True
+
+
+def _patch_manager(mod):
+    cls = getattr(mod, "LoRAModelManager", None)
+    if cls is None or getattr(cls, "_s5_dbg", False):
+        return
+    orig = cls._create_merged_loras_inplace
+
+    def _create_merged_loras_inplace(self, lora_model):
+        _log(f"merge_inplace n_loras={len(lora_model.loras)} loras={list(lora_model.loras)[:4]} modules={list(self.modules)[:4]} "
+             f"packed={dict(list(getattr(self, 'packed_modules', {}).items())[:2])}")
+        return orig(self, lora_model)
+
+    cls._create_merged_loras_inplace = _create_merged_loras_inplace
+    cls._s5_dbg = True
+
+
+def _patch(mod):
+    if mod.__name__ == "vllm.lora.lora_model":
+        return _patch_lora_model(mod)
+    if mod.__name__ == "vllm.lora.model_manager":
+        return _patch_manager(mod)
+    wm = getattr(mod, "WeightsMapper", None)
+    if wm is not None and not hasattr(wm, "get_unstacked_mapper") and hasattr(wm, "get_rename_mapper"):
+        wm.get_unstacked_mapper = wm.get_rename_mapper
+        wm._telecom_boed_shim = "get_unstacked_mapper=get_rename_mapper"
+
+
+class _Loader(importlib.abc.Loader):
+    def __init__(self, inner):
+        self.inner = inner
+
+    def create_module(self, spec):
+        return self.inner.create_module(spec)
+
+    def exec_module(self, module):
+        self.inner.exec_module(module)
+        _patch(module)
+
+
+class _Finder(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name not in _TARGETS:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        if spec is not None and spec.loader is not None:
+            spec.loader = _Loader(spec.loader)
+        return spec
+
+
+if not any(isinstance(f, _Finder) for f in sys.meta_path):
+    sys.meta_path.insert(0, _Finder())
+
+# chain to the next sitecustomize on sys.path (this file shadows it)
+_here = os.path.dirname(os.path.abspath(__file__))
+_rest = [p for p in sys.path if os.path.abspath(p or ".") != _here]
+_spec = importlib.machinery.PathFinder.find_spec("sitecustomize", _rest)
+if _spec is not None and _spec.origin and os.path.dirname(os.path.abspath(_spec.origin)) != _here:
+    try:
+        _m = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_m)
+    except Exception as _e:  # never block interpreter start-up
+        print(f"[telecom_boed shim] chained sitecustomize failed: {_e}", file=sys.stderr)

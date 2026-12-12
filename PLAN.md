@@ -60,7 +60,7 @@ Evidence for this review:
 
 | Host | GPUs | Memory/GPU | Notes |
 |---|---|---|---|
-| westeros | 8× RTX 2080 Ti | 11 GB | Turing sm_75: **no bf16**, fp16 only. Qwen3-8B bf16 (16.4 GB) does not fit on one card; needs TP=2 (fp16) or a 4-bit checkpoint. Per the cluster rule, **GPUs 0-3 belong to jenga and 4-7 to bimanual**. Which westeros GPUs this project may use is your call. |
+| westeros | 8× RTX 2080 Ti | 11 GB | Turing sm_75: **no bf16**, fp16 only. Qwen3-8B bf16 (16.4 GB) does not fit on one card; needs TP=2 (fp16) or a 4-bit checkpoint. GPUs 4-7 belong to bimanual. Which westeros GPUs this project may use is your call. |
 | ilab1-2 | 8× A4500 each | 20 GB | Slurm `--gres=gpu:a4500:N` |
 | ilab3 | 8× RTX 4500 Ada | 24 GB | |
 | ilab4 | 8× RTX PRO 5000 Blackwell | 48 GB (to confirm) | needs CUDA ≥ 12.8 builds |

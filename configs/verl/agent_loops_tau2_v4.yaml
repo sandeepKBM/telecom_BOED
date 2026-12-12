@@ -1,0 +1,6 @@
+# agent_loops_tau2_v4: both names -> Tau2TelecomAgentLoopV2 through telecom_boed.learn.tau2_agent_loop_v3, which re-registers
+# tau2_telecom on the v2 class after the v1 module's own @register (see that module's docstring; v3 of this file lost that race).
+- name: tau2_telecom
+  _target_: telecom_boed.learn.tau2_agent_loop_v3.Tau2TelecomAgentLoopV2
+- name: tau2_telecom_v2
+  _target_: telecom_boed.learn.tau2_agent_loop_v3.Tau2TelecomAgentLoopV2

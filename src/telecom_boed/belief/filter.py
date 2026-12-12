@@ -121,6 +121,7 @@ class _Exp:
     W: np.ndarray = field(default=None)  # per-class weight before the observation
     _rep: Optional[np.ndarray] = None
     _kappa: Optional[bool] = None  # risk(cand, belief)[1], computed once per (belief, candidate)
+    pix: Optional[np.ndarray] = None  # item -> index of its source particle in belief.particles (origin tracking, logging only)
 
     def __post_init__(self) -> None:
         self.W = np.bincount(self.cls, weights=self.wt, minlength=self.n_cls)
@@ -210,6 +211,12 @@ class ParticleFilter:
         self._sreg: dict = {}  # (variant id, outputs) -> structure id
         self._structs: list = []  # structure id -> (act dict, noop dict, frozen exact features, act groups, noop groups)
         self._proto: dict = {}  # tuple of structure ids -> (ftab, s_fid, {group: (fields, distinct tuples, s_tid)})
+        # Origin tracking (logging only; nothing that scores or decides reads it). A merged particle keeps its first member's hyp_key,
+        # so after repairs hyp_key no longer says which faults were present at the start. `origin` maps (state key, hyp_key) of each
+        # particle of the LAST belief returned by init/update to {fault: P(fault present at the start | particle)}; a merge averages its
+        # members' rows by posterior weight. Read it with fault_origin_marginals(belief).
+        self.origin: dict = {}
+        self.origin_error: Optional[str] = None
 
     # ------------------------------------------------------------------ Filter protocol
     def init(self, intent_probs: Mapping[str, float]) -> Belief:
@@ -227,11 +234,57 @@ class ParticleFilter:
                 raise KeyError(f"no hypotheses for intent {intent!r}")
             parts.extend(P.initial_particles(hyps, [pr / len(hyps)] * len(hyps)))
         merged: dict = {}
+        members: dict = {}
         for p in parts:
             k = p.merge_key(hypothesis_by_key(p.hyp_key).goal_id)
             merged[k] = p if k not in merged else Particle(merged[k].hyp_key, merged[k].state, merged[k].weight + p.weight,
                                                            merged[k].exec_history)
+            members.setdefault(k, []).append((p.weight, p.hyp_key[1]))
+        self.origin, self.origin_error = {}, None
+        for k, p in merged.items():
+            row: dict = {}
+            for w, fs in members[k]:
+                for f in fs:
+                    row[f] = row.get(f, 0.0) + w
+            self.origin[(p.state.key, p.hyp_key)] = {f: v / p.weight for f, v in row.items()} if p.weight > 0 else {}
         return Belief(tuple(merged.values()), intent_probs=_frozen_items(probs))
+
+    # ------------------------------------------------------------------ origin tracking (logging only)
+    def _origin_row(self, p: Particle) -> dict:
+        row = self.origin.get((p.state.key, p.hyp_key))
+        return row if row is not None else {f: 1.0 for f in p.hyp_key[1]}
+
+    def _track_origin(self, before: Belief, exp: _Exp, lik: np.ndarray, after: Belief) -> None:
+        """Rebuild `origin` for the particles of `after` from those of `before` (reads exp/lik only; changes no belief)."""
+        if after.particles is before.particles or exp.pix is None:
+            return  # terminal / ask / degenerate: same particles, same table
+        parts = before.particles
+        rows = [self._origin_row(p) for p in parts]
+        faults = sorted({f for r in rows for f in r})
+        fix = {f: j for j, f in enumerate(faults)}
+        fp = np.zeros((len(parts), len(faults)))
+        for i, r in enumerate(rows):
+            for f, v in r.items():
+                fp[i, fix[f]] = v
+        wi = exp.wt * lik
+        num = np.bincount(exp.cls, weights=wi, minlength=exp.n_cls)
+        acc = np.zeros((exp.n_cls, len(faults)))
+        for j in range(len(faults)):
+            acc[:, j] = np.bincount(exp.cls, weights=wi * fp[exp.pix, j], minlength=exp.n_cls)
+        table: dict = {}
+        for c in np.nonzero(num > 0)[0].tolist():
+            row = acc[c] / num[c]
+            table[(exp.cls_state[c].key, exp.cls_hyp[c])] = {faults[j]: float(row[j]) for j in np.nonzero(row > 1e-12)[0].tolist()}
+        self.origin = table
+
+    def fault_origin_marginals(self, belief: Belief) -> dict:
+        """fault -> P(fault was present at the start), from the origin rows of `belief`'s particles (logging only)."""
+        z = sum(p.weight for p in belief.particles)
+        out: dict = {}
+        for p in belief.particles:
+            for f, v in self._origin_row(p).items():
+                out[f] = out.get(f, 0.0) + p.weight * v
+        return {f: v / z for f, v in out.items()} if z > 0 else {}
 
     def update(self, belief: Belief, action: CandidateAction, obs: Observation) -> Belief:
         kind = action.kind
@@ -244,7 +297,12 @@ class ParticleFilter:
                 lik, informative = self._lik_report(exp, obs)
             else:
                 lik, informative = self._lik_exact(exp, obs), bool(obs.fields)
-            return self._posterior(exp, belief, action, lik, informative)
+            out = self._posterior(exp, belief, action, lik, informative)
+            try:
+                self._track_origin(belief, exp, lik, out)
+            except Exception as e:  # logging only: never let it break the filter
+                self.origin, self.origin_error = {}, f"{type(e).__name__}: {e}"
+            return out
 
     # ------------------------------------------------------------------ Predictor protocol
     def predict(self, belief: Belief, action: CandidateAction) -> dict:
@@ -604,7 +662,7 @@ class ParticleFilter:
                 if g in groups and g not in req:
                     req.append(g)
         return _Exp(len(cls_state), cls_state, cls_hyp, cls_hist, cls, wt, s_fid[sid_arr] if len(sid_arr) else sid_arr,
-                    ftab, groups, tuple(req), any(is_mutating_tool(a.tool) for a in acts))
+                    ftab, groups, tuple(req), any(is_mutating_tool(a.tool) for a in acts), pix=pix)
 
     def _make_proto(self, gids: list) -> tuple:
         """(ftab, structure -> exact-feature id, {group: (fields, distinct label tuples, structure -> label id)}) for the structures `gids`."""

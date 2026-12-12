@@ -1,0 +1,2 @@
+- name: tau2_telecom_v2
+  _target_: telecom_boed.learn.tau2_agent_loop_v2.Tau2TelecomAgentLoopV2

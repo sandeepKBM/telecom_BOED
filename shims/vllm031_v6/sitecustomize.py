@@ -1,0 +1,325 @@
+"""[telecom_boed] vLLM 0.31 / verl-ddl compatibility shim v6 (S5 GRPO). Put this directory FIRST on PYTHONPATH (SHIM=vllm031_v6).
+
+v6 adds two opt-in parts (off unless the env var is set):
+* S5_MEM_LOG=1: wraps verl.workers.engine.base.BaseEngine.infer_batch / train_batch. Each call prints
+  `[s5mem] rank= phase=<infer|train>_pre (peak since the last reset: weight sync, idle) and phase=<infer|train> (the call itself)
+  max_alloc_gb= max_reserved_gb=`, resetting the CUDA peak stats in between. S5_MEM_SNAPSHOT=1 also records allocation history
+  during the first train_batch and writes a small json summary (top live blocks by stack, at the end or at an exception such as OOM)
+  to $S5_MEM_DIR (default $TMPDIR) as s5mem_snapshot_rank<r>.json.
+* S5_FUSED_TEMP=1: verl's fused log-prob path (model.use_fused_kernels) asserts on a per-sample temperature tensor
+  (workers/engine/fsdp/transformer_impl.py FSDPEngineWithLMHead.prepare_model_inputs). When fused kernels are on and every
+  sample has the same temperature, the tensor is swapped for that Python float for this call only (then restored); a
+  non-uniform tensor raises.
+
+v5 fix (always on): verl forces calculate_entropy=True in the old-log-prob pass (trainer/ppo/ray_trainer.py _compute_old_log_prob),
+and the FSDP engine (workers/engine/fsdp/transformer_impl.py prepare_model_outputs) then calls the unchunked
+verl.utils.torch_functional.entropy_from_logits, which builds a full softmax copy of the logits (local smoke: 9.48 GiB at ~16k
+tokens x 152k vocab, CUDA OOM). v5 replaces it with the same formula over chunks of S5_ENTROPY_CHUNK (2048) rows, in the logits'
+dtype, any leading shape; nested tensors use the original.
+
+v4 fix (always on): peft 0.21 LoraModel._get_adapter_state_dict selects adapter keys by module-name prefixes. Under verl's FSDP1
+those names contain inner `_fsdp_wrapped_module.` segments, and verl's layered summon passes submodule-relative keys, so the
+selection is empty and verl syncs 0 LoRA tensors to vLLM (StopIteration in vLLM). When that selection is empty but the given
+state_dict has `lora_` keys, this returns them (the pre-0.21 name rule for bias="none"); a non-empty selection is returned unchanged.
+
+v3 adds, only when S5_LORA_DEBUG=1: one stderr line per call of collect_lora_params and convert_weight_keys inside
+verl.workers.engine.fsdp.transformer_impl (actor-side LoRA sync: count and sample names). Logging only.
+
+v2 adds, only when S5_LORA_DEBUG=1: one stderr line per LoRAModel.from_lora_tensors call (tensor count, sample names, parsed
+module count) and per LoRAModelManager._create_merged_loras_inplace call (sample manager module names), to find why the parsed
+LoRA is empty (StopIteration). Logging only; return values are unchanged.
+
+verl-ddl's LoRA loader (verl/utils/vllm/utils.py hijack__load_adapter) calls WeightsMapper.get_unstacked_mapper() for vLLM >= 0.25;
+vLLM 0.31 names that method get_rename_mapper() (same contract: drop stacked maps and None targets; vLLM's own
+lora/worker_manager.py calls get_rename_mapper). This hook adds the old name as an alias when
+vllm.model_executor.models.utils is imported, in every process (vLLM spawns its workers as new interpreters). It imports nothing
+from vLLM itself, changes nothing when the method already exists, and then runs the next `sitecustomize` on sys.path (NERSC pymon).
+"""
+import importlib.abc
+import importlib.machinery
+import importlib.util
+import os
+import sys
+
+_TARGET = "vllm.model_executor.models.utils"
+_DEBUG = os.environ.get("S5_LORA_DEBUG") == "1"
+_VERL_ENGINE = "verl.workers.engine.fsdp.transformer_impl"
+_PEFT_LORA = "peft.tuners.lora.model"
+_VERL_F = "verl.utils.torch_functional"
+_VERL_ENGINE_BASE = "verl.workers.engine.base"
+_MEM_LOG = os.environ.get("S5_MEM_LOG") == "1"
+_FUSED_TEMP = os.environ.get("S5_FUSED_TEMP") == "1"
+_TARGETS = ({_TARGET, _PEFT_LORA, "vllm.lora.lora_model", "vllm.lora.model_manager", _VERL_ENGINE} if _DEBUG
+            else {_TARGET, _PEFT_LORA})
+_TARGETS = _TARGETS | {_VERL_F} | ({_VERL_ENGINE_BASE} if _MEM_LOG else set()) | ({_VERL_ENGINE} if _FUSED_TEMP else set())
+
+
+def _log(msg):
+    print(f"[s5lora] pid={os.getpid()} {msg}", file=sys.stderr, flush=True)
+
+
+def _patch_lora_model(mod):
+    cls = getattr(mod, "LoRAModel", None)
+    if cls is None or getattr(cls, "_s5_dbg", False):
+        return
+    orig = cls.from_lora_tensors.__func__
+
+    def from_lora_tensors(c, *a, **kw):
+        tensors = kw.get("tensors", a[1] if len(a) > 1 else None) or {}
+        names = list(tensors)
+        _log(f"from_lora_tensors n_tensors={len(names)} sample={names[:4]} mapper={type(kw.get('weights_mapper')).__name__}")
+        out = orig(c, *a, **kw)
+        _log(f"from_lora_tensors n_loras={len(out.loras)} sample={list(out.loras)[:4]}")
+        return out
+
+    cls.from_lora_tensors = classmethod(from_lora_tensors)
+    cls._s5_dbg = True
+
+
+def _patch_manager(mod):
+    cls = getattr(mod, "LoRAModelManager", None)
+    if cls is None or getattr(cls, "_s5_dbg", False):
+        return
+    orig = cls._create_merged_loras_inplace
+
+    def _create_merged_loras_inplace(self, lora_model):
+        _log(f"merge_inplace n_loras={len(lora_model.loras)} loras={list(lora_model.loras)[:4]} modules={list(self.modules)[:4]} "
+             f"packed={dict(list(getattr(self, 'packed_modules', {}).items())[:2])}")
+        return orig(self, lora_model)
+
+    cls._create_merged_loras_inplace = _create_merged_loras_inplace
+    cls._s5_dbg = True
+
+
+def _patch_verl_engine(mod):
+    if getattr(mod, "_s5_dbg", False):
+        return
+
+    def wrap(fname):
+        orig = getattr(mod, fname, None)
+        if orig is None:
+            return
+
+        def f(*a, **kw):
+            out = orig(*a, **kw)
+            try:
+                keys = list(out.keys())
+                _log(f"verl.{fname} kw={ {k: v for k, v in kw.items() if isinstance(v, (bool, int, str))} } n={len(keys)} sample={keys[:3]}")
+            except Exception as e:
+                _log(f"verl.{fname} (no keys: {type(out).__name__} {e})")
+            return out
+
+        setattr(mod, fname, f)
+
+    wrap("collect_lora_params")
+    wrap("convert_weight_keys")
+    mod._s5_dbg = True
+
+
+def _patch_peft_lora(mod):
+    cls = getattr(mod, "LoraModel", None)
+    if cls is None or getattr(cls, "_s5_fix", False) or not hasattr(cls, "_get_adapter_state_dict"):
+        return
+    orig = cls._get_adapter_state_dict.__func__
+
+    def _get_adapter_state_dict(c, model, config, adapter_name, state_dict, unwanted_adapter_names):
+        out = orig(c, model, config, adapter_name, state_dict, unwanted_adapter_names)
+        if out or getattr(config, "bias", "none") != "none" or getattr(config, "use_dora", False):
+            return out
+        fb = {k: v for k, v in state_dict.items() if "lora_" in k}
+        if fb and _DEBUG:
+            _log(f"peft fallback n={len(fb)} sample={list(fb)[:2]}")
+        return fb
+
+    cls._get_adapter_state_dict = classmethod(_get_adapter_state_dict)
+    cls._s5_fix = True
+
+
+def chunked_entropy(orig, chunk):
+    def entropy_from_logits(logits):
+        import torch
+        if getattr(logits, "is_nested", False) or logits.dim() < 2:
+            return orig(logits)
+        flat = logits.reshape(-1, logits.shape[-1])
+        parts = []
+        for i in range(0, flat.shape[0], chunk):
+            c = flat[i:i + chunk]
+            pd = torch.nn.functional.softmax(c, dim=-1)
+            parts.append(torch.logsumexp(c, dim=-1) - torch.sum(pd * c, dim=-1))
+        return torch.cat(parts).reshape(logits.shape[:-1])
+    entropy_from_logits._s5_orig = orig
+    return entropy_from_logits
+
+
+def _patch_verl_f(mod):
+    if getattr(mod, "_s5_chunk", False):
+        return
+    mod.entropy_from_logits = chunked_entropy(mod.entropy_from_logits, int(os.environ.get("S5_ENTROPY_CHUNK", "2048")))
+    mod._s5_chunk = True
+
+
+def uniform_temperature(t):
+    """Python float if every element of temperature tensor t is equal, else raise (fused kernels need one temperature)."""
+    lo, hi = float(t.min()), float(t.max())
+    if lo != hi:
+        raise RuntimeError(f"S5_FUSED_TEMP: per-sample temperatures differ ({lo}..{hi}); the fused log-prob path needs one value")
+    return lo
+
+
+def _patch_fused_temp(mod):
+    cls = getattr(mod, "FSDPEngineWithLMHead", None)
+    if cls is None or getattr(cls, "_s5_fused_temp", False):
+        return
+    orig = cls.prepare_model_inputs
+
+    def prepare_model_inputs(self, micro_batch):
+        import torch
+        from verl.utils import tensordict_utils as tu
+        t = micro_batch.get("temperature", None)
+        if not (tu.get_non_tensor_data(data=micro_batch, key="use_fused_kernels", default=False) and isinstance(t, torch.Tensor)):
+            return orig(self, micro_batch)
+        del micro_batch["temperature"]
+        micro_batch.set_non_tensor("temperature", uniform_temperature(t))
+        try:
+            return orig(self, micro_batch)
+        finally:
+            del micro_batch["temperature"]
+            micro_batch["temperature"] = t
+
+    cls.prepare_model_inputs = prepare_model_inputs
+    cls._s5_fused_temp = True
+
+
+def _gb(x):
+    return round(x / 2**30, 3)
+
+
+def _snapshot_summary(snap, top=15):
+    """Live (allocated) blocks grouped by their innermost python frames -> [(gb, n, where)], largest first."""
+    agg = {}
+    for seg in snap.get("segments", []):
+        for b in seg.get("blocks", []):
+            if b.get("state") != "active_allocated":
+                continue
+            fr = [f"{f.get('filename', '?').split('site-packages/')[-1]}:{f.get('line')}:{f.get('name')}" for f in b.get("frames", [])
+                  if str(f.get("filename", "")).endswith(".py")][:3]
+            k = " < ".join(fr) or "?"
+            g, n = agg.get(k, (0, 0))
+            agg[k] = (g + b.get("size", 0), n + 1)
+    rows = sorted(((_gb(v[0]), v[1], k) for k, v in agg.items()), reverse=True)[:top]
+    return {"live_gb": round(sum(r[0] for r in rows), 3), "top": rows}
+
+
+_MEM_STATE = {"snap_done": False}
+
+
+def _patch_engine_base(mod):
+    cls = getattr(mod, "BaseEngine", None)
+    if cls is None or getattr(cls, "_s5_mem", False):
+        return
+    import functools
+    import json
+
+    def wrap(name, phase):
+        orig = getattr(cls, name, None)
+        if orig is None:
+            return
+
+        @functools.wraps(orig)
+        def f(self, *a, **kw):
+            import torch
+            if not torch.cuda.is_available():
+                return orig(self, *a, **kw)
+            rank = int(os.environ.get("RANK", "0"))
+            _log(f"[s5mem] rank={rank} phase={phase}_pre max_alloc_gb={_gb(torch.cuda.max_memory_allocated())} "
+                 f"max_reserved_gb={_gb(torch.cuda.max_memory_reserved())}")
+            torch.cuda.reset_peak_memory_stats()
+            snap = phase == "train" and os.environ.get("S5_MEM_SNAPSHOT") == "1" and not _MEM_STATE["snap_done"]
+            if snap:
+                torch.cuda.memory._record_memory_history(max_entries=200000)
+            err = None
+            try:
+                return orig(self, *a, **kw)
+            except BaseException as e:
+                err = f"{type(e).__name__}: {str(e)[:200]}"
+                raise
+            finally:
+                _log(f"[s5mem] rank={rank} phase={phase} max_alloc_gb={_gb(torch.cuda.max_memory_allocated())} "
+                     f"max_reserved_gb={_gb(torch.cuda.max_memory_reserved())} err={err}")
+                if snap:
+                    _MEM_STATE["snap_done"] = True
+                    try:
+                        summ = _snapshot_summary(torch.cuda.memory._snapshot())
+                        summ.update(rank=rank, phase=phase, err=err)
+                        d = os.environ.get("S5_MEM_DIR") or os.environ.get("TMPDIR", "/tmp")
+                        with open(os.path.join(d, f"s5mem_snapshot_rank{rank}.json"), "w") as fh:
+                            json.dump(summ, fh, indent=1)
+                    except Exception as e2:  # never break training for a debug summary
+                        _log(f"[s5mem] snapshot summary failed: {e2}")
+                    torch.cuda.memory._record_memory_history(enabled=None)
+                torch.cuda.reset_peak_memory_stats()
+        setattr(cls, name, f)
+
+    wrap("infer_batch", "infer")
+    wrap("train_batch", "train")
+    cls._s5_mem = True
+
+
+def _patch(mod):
+    if mod.__name__ == _VERL_F:
+        return _patch_verl_f(mod)
+    if mod.__name__ == _VERL_ENGINE_BASE:
+        return _patch_engine_base(mod)
+    if mod.__name__ == _PEFT_LORA:
+        return _patch_peft_lora(mod)
+    if mod.__name__ == _VERL_ENGINE:
+        if _DEBUG:
+            _patch_verl_engine(mod)
+        if _FUSED_TEMP:
+            _patch_fused_temp(mod)
+        return
+    if mod.__name__ == "vllm.lora.lora_model":
+        return _patch_lora_model(mod)
+    if mod.__name__ == "vllm.lora.model_manager":
+        return _patch_manager(mod)
+    wm = getattr(mod, "WeightsMapper", None)
+    if wm is not None and not hasattr(wm, "get_unstacked_mapper") and hasattr(wm, "get_rename_mapper"):
+        wm.get_unstacked_mapper = wm.get_rename_mapper
+        wm._telecom_boed_shim = "get_unstacked_mapper=get_rename_mapper"
+
+
+class _Loader(importlib.abc.Loader):
+    def __init__(self, inner):
+        self.inner = inner
+
+    def create_module(self, spec):
+        return self.inner.create_module(spec)
+
+    def exec_module(self, module):
+        self.inner.exec_module(module)
+        _patch(module)
+
+
+class _Finder(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name not in _TARGETS:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        if spec is not None and spec.loader is not None:
+            spec.loader = _Loader(spec.loader)
+        return spec
+
+
+if not any(isinstance(f, _Finder) for f in sys.meta_path):
+    sys.meta_path.insert(0, _Finder())
+
+# chain to the next sitecustomize on sys.path (this file shadows it)
+_here = os.path.dirname(os.path.abspath(__file__))
+_rest = [p for p in sys.path if os.path.abspath(p or ".") != _here]
+_spec = importlib.machinery.PathFinder.find_spec("sitecustomize", _rest)
+if _spec is not None and _spec.origin and os.path.dirname(os.path.abspath(_spec.origin)) != _here:
+    try:
+        _m = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_m)
+    except Exception as _e:  # never block interpreter start-up
+        print(f"[telecom_boed shim] chained sitecustomize failed: {_e}", file=sys.stderr)
