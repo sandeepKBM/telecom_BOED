@@ -21,3 +21,9 @@ __pycache__/
 id_rsa*
 id_ed25519*
 .git-credentials
+# machine-written status, run products and tool state
+docs/status/
+docs/report_facts.md
+outputs/
+.cdx/
+*.pptx
